@@ -8,23 +8,6 @@
 
 ---
 
-## Tabla de contenidos
-
-1. [Capacidad de negocio seleccionada](#1-capacidad-de-negocio-seleccionada)
-2. [Escenario de falso verde](#2-escenario-de-falso-verde)
-3. [Riesgo / pérdida potencial](#3-riesgo--pérdida-potencial)
-4. [Diagrama del pipeline con Release Gate](#4-diagrama-del-pipeline-con-release-gate)
-5. [Prueba de negocio: `business-test.sh`](#5-prueba-de-negocio-businesstestsh)
-6. [El Release Gate en CI](#6-el-release-gate-en-ci)
-7. [Escenario A — PR exitoso 🟢](#7-escenario-a--pr-exitoso-)
-8. [Escenario B — Falso verde 🔴](#8-escenario-b--falso-verde-)
-9. [Diagnóstico](#9-diagnóstico)
-10. [Corrección](#10-corrección)
-11. [Recuperación — Ejecución final 🟢](#11-recuperación--ejecución-final-)
-12. [Cómo reproducir desde un Codespace limpio](#12-cómo-reproducir-desde-un-codespace-limpio)
-
----
-
 ## 1. Capacidad de negocio seleccionada
 
 > **Capacidad:** Procesar un pago **una sola vez**, incluso cuando el cliente o el
@@ -646,19 +629,6 @@ bash scripts/business-test.sh
 # El workflow completo también se puede simular con:
 make release-gate-demo
 ```
-
----
-
-## Archivos clave del deber
-
-| Archivo | Propósito |
-|---------|-----------|
-| `scripts/business-test.sh` | Prueba de negocio que verifica idempotencia con cuerpo diferente |
-| `scripts/falso-verde.sh` | Script para aplicar/revertir el bug sutil (key+amount) |
-| `.github/workflows/ci.yml` | Pipeline con 3 jobs: architecture, technical, **release-gate** |
-| `docs/deber-01.md` | Este documento |
-| `services/payments-api/.../PaymentService.java` | Lógica de idempotencia (lookup key a proteger) |
-| `services/payments-api/.../Payment.java` | Restricción UNIQUE en `idempotency_key` (garantía a nivel DB) |
 
 ---
 
