@@ -1,0 +1,176 @@
+name: BANKPulse V2.1 CI — Release Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────
+  # Job 1: Architecture contract
+  # Verifies that the structural pieces of the platform are in place.
+  # ─────────────────────────────────────────────────────────────────────
+  architecture-contract:
+    name: Architecture contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Required deployable services
+        run: |
+          set -euo pipefail
+          for service in payments-api audit-api experiences-api travel-benefits-api events-api social-split-api; do
+            test -f "services/$service/Dockerfile"
+            test -f "services/$service/pom.xml"
+            test -f "services/$service/src/main/resources/application.yml"
+          done
+          test -f observability/compose.yaml
+          test -f observability/prometheus.yml
+          test -f observability/grafana/dashboards/bankpulse-overview.json
+          test -f docs/architecture/DATA-OWNERSHIP.md
+          test -f frontend/index.html
+          test -f frontend/app.js
+          test -f frontend/styles.css
+          test -f scripts/business-test.sh
+      - name: Validate compose models
+        run: |
+          docker compose config --quiet
+          docker compose -f observability/compose.yaml config --quiet
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Job 2: Build, integration and observability (TECHNICAL tests)
+  # Builds the stack, runs smoke tests, validates observability.
+  # These tests verify TECHNICAL health: is the system available?
+  # ─────────────────────────────────────────────────────────────────────
+  integration-test:
+    name: Build & technical smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: architecture-contract
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start BANKPulse V2
+        run: docker compose up --build -d --wait --wait-timeout 300
+      - name: Validate interactive edge UI
+        run: |
+          curl -fsS http://localhost:8080/ | grep -q "BANKdragon"
+          curl -fsS http://localhost:8080/app.js | grep -q "Seat HOLD created"
+      - name: Domain and regression smoke tests (technical)
+        run: bash scripts/smoke-v2.sh
+      - name: Start Prometheus and Grafana
+        run: docker compose -f observability/compose.yaml up -d prometheus grafana
+      - name: Validate observability endpoints
+        run: |
+          for i in $(seq 1 30); do curl -fsS http://localhost:9090/-/healthy && break || sleep 2; done
+          curl -fsS http://localhost:9090/-/healthy
+          for i in $(seq 1 30); do curl -fsS http://localhost:3000/api/health && break || sleep 2; done
+          curl -fsS http://localhost:3000/api/health | grep -q '"database"'
+      - name: Capture evidence on failure
+        if: failure()
+        run: |
+          docker compose ps || true
+          docker compose logs --tail=250 || true
+          docker compose -f observability/compose.yaml ps || true
+          docker compose -f observability/compose.yaml logs --tail=150 || true
+      - name: Stop observability
+        if: always()
+        run: docker compose -f observability/compose.yaml down -v || true
+      - name: Stop platform
+        if: always()
+        run: docker compose down -v || true
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Job 3: RELEASE GATE — Business capability test
+  #
+  # This is the core of the "falso verde" assignment.
+  # Technical tests (Job 2) verify: "Is the system UP?"
+  # This job verifies: "Is the system protecting the business promise?"
+  #
+  # Pipeline flow:
+  #   PR → Build → Technical Tests → Docker → Deploy Lab → Business Test
+  #                         │
+  #                         ▼
+  #                    ┌─────────────┐
+  #                    │ RELEASE GATE│
+  #                    ├──────┬──────┤
+  #                    │ 🟢   │ 🔴   │
+  #                    │ PASS │ BLOCK│
+  #                    └──────┴──────┘
+  #
+  # If the business test fails, this job fails and the PR CANNOT merge.
+  # ─────────────────────────────────────────────────────────────────────
+  release-gate:
+    name: 🔒 Release Gate — Business Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: integration-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start platform
+        run: docker compose up --build -d --wait --wait-timeout 300
+
+      - name: 🟢 Technical health verification
+        run: |
+          echo "============================================"
+          echo "  TECHNICAL HEALTH CHECK"
+          echo "============================================"
+          curl -fsS http://localhost:8080/health/payments | grep -q '"status":"UP"'
+          curl -fsS http://localhost:8080/health/audit | grep -q '"status":"UP"'
+          echo "  payments-api: UP 🟢"
+          echo "  audit-api:    UP 🟢"
+          echo "  → Technology is available (green)"
+          echo "============================================"
+
+      - name: 🔒 Release Gate — Business capability test
+        id: business-test
+        run: bash scripts/business-test.sh
+
+      - name: 🟢 Release Gate PASSED
+        if: success()
+        run: |
+          echo ""
+          echo "╔══════════════════════════════════════════════════════════╗"
+          echo "║  🟢 RELEASE GATE: PASSED                                ║"
+          echo "║                                                         ║"
+          echo "║  Business capability verified:                         ║"
+          echo "║  'Process a payment only once' — idempotency preserved ║"
+          echo "║                                                         ║"
+          echo "║  The change protects the business promise.             ║"
+          echo "║  This PR CAN be merged to main.                         ║"
+          echo "╚══════════════════════════════════════════════════════════╝"
+
+      - name: 🔴 RELEASE GATE BLOCKED
+        if: failure()
+        run: |
+          echo ""
+          echo "╔══════════════════════════════════════════════════════════╗"
+          echo "║  🔴 RELEASE GATE: BLOCKED                              ║"
+          echo "║                                                         ║"
+          echo "║  Business capability FAILED:                            ║"
+          echo "║  'Process a payment only once' — DUPLICATE PAYMENT!     ║"
+          echo "║                                                         ║"
+          echo "║  Technology is UP but the business promise is BROKEN. ║"
+          echo "║  This is a FALSO VERDE — the system is green           ║"
+          echo "║  but the business is losing value.                     ║"
+          echo "║                                                         ║"
+          echo "║  This PR CANNOT be merged to main.                     ║"
+          echo "╚══════════════════════════════════════════════════════════╝"
+          exit 1
+
+      - name: Capture evidence on failure
+        if: failure()
+        run: |
+          echo "=== Container status ==="
+          docker compose ps || true
+          echo "=== Payment service logs ==="
+          docker compose logs --tail=100 payments-api || true
+          echo "=== Audit service logs ==="
+          docker compose logs --tail=100 audit-api || true
+
+      - name: Stop platform
+        if: always()
+        run: docker compose down -v || true
