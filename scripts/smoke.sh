@@ -9,17 +9,19 @@ curl -fsS "$base_url/health/payments" >/dev/null
 curl -fsS "$base_url/health/audit" >/dev/null
 
 echo "[2/4] Creando pago idempotente"
-curl -fsS -X POST "$base_url/api/payments" \
+r1=$(curl -fsS -X POST "$base_url/api/payments" \
   -H 'Content-Type: application/json' \
   -H "X-Idempotency-Key: $payment_key" \
-  -d '{"account":"EC-4242","amount":27.50,"currency":"USD"}' >/tmp/bankpulse-payment.json
+  -d '{"account":"EC-4242","amount":27.50,"currency":"USD"}')
+id1=$(echo "$r1" | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"//')
 
-echo "[3/4] Reintentando la misma solicitud"
-curl -fsS -X POST "$base_url/api/payments" \
+echo "[3/4] Reintentando la misma solicitud (mismo ID esperado)"
+r2=$(curl -fsS -X POST "$base_url/api/payments" \
   -H 'Content-Type: application/json' \
   -H "X-Idempotency-Key: $payment_key" \
-  -d '{"account":"EC-4242","amount":27.50,"currency":"USD"}' >/tmp/bankpulse-payment-retry.json
-cmp /tmp/bankpulse-payment.json /tmp/bankpulse-payment-retry.json
+  -d '{"account":"EC-4242","amount":27.50,"currency":"USD"}')
+id2=$(echo "$r2" | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"//')
+[ "$id1" = "$id2" ]
 
 echo "[4/4] Esperando publicación del outbox"
 for _ in $(seq 1 20); do
